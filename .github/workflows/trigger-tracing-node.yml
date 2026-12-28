@@ -34,12 +34,10 @@ jobs:
           persist-credentials: false
 
       - name: Fetch Darwinia runtime overrides
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: darwinia-network/darwinia-release
-          ref: darwinia
-          path: darwinia-release
-          persist-credentials: false
+        run: |
+          git clone --depth 1 --branch darwinia --no-recurse-submodules --filter=blob:none --sparse \
+            https://github.com/darwinia-network/darwinia-release.git darwinia-release
+          git -C darwinia-release sparse-checkout set wasm
 
       - name: Prepare runtime overrides
         env:
