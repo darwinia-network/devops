@@ -12,6 +12,12 @@ on:
         description: Darwinia release tag (e.g. v7.0.8)
         required: true
         type: string
+      runtime_override:
+        description: Build missing overrides (auto), rebuild (always), or reuse only (skip for client-only releases)
+        type: choice
+        required: true
+        default: auto
+        options: [auto, always, skip]
 
 permissions:
   contents: read
@@ -20,11 +26,13 @@ permissions:
 jobs:
   build-tracing-node:
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      OVERRIDES: docker-image/darwinia-tracing/overridden-runtimes/darwinia/evm-tracing
     steps:
       - name: Validate release
         env:
           NETWORK: ${{ inputs.network }}
-          VERSION: ${{ inputs.version }}
         run: |
           [[ "$NETWORK" == darwinia ]]
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]
@@ -33,19 +41,48 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Fetch Darwinia runtime overrides
-        run: |
-          git clone --depth 1 --branch darwinia --no-recurse-submodules --filter=blob:none --sparse \
-            https://github.com/darwinia-network/darwinia-release.git darwinia-release
-          git -C darwinia-release sparse-checkout set wasm
-
-      - name: Prepare runtime overrides
+      - name: Select runtime override
+        id: override
         env:
-          VERSION: ${{ inputs.version }}
+          MODE: ${{ inputs.runtime_override }}
         run: |
-          test -s "darwinia-release/wasm/evm-tracing/darwinia-${VERSION}-evm-tracing.compact.compressed.wasm"
-          mkdir docker-image/darwinia-tracing/overridden-runtimes
-          mv darwinia-release/wasm docker-image/darwinia-tracing/overridden-runtimes/darwinia
+          wasm="$OVERRIDES/darwinia-${VERSION}-evm-tracing.compact.compressed.wasm"
+          echo "wasm=$wasm" >> "$GITHUB_OUTPUT"
+          if [[ "$MODE" == always || ( "$MODE" == auto && ! -s "$wasm" ) ]]; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          elif [[ -s "$wasm" ]]; then
+            sha256sum "$wasm"
+          else
+            echo 'Using existing overrides for a client-only release.'
+          fi
+
+      - name: Build runtime override
+        if: steps.override.outputs.build == 'true'
+        env:
+          WASM: ${{ steps.override.outputs.wasm }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler python3 zstd
+          rustup --version
+          cargo --version
+          curl -fsSL --retry 3 -o rtor.tar.zst \
+            https://github.com/darwinia-network/runtime-override/releases/download/v0.5.4/rtor.tar.zst
+          echo '7f86bad066860b55001a75cf3033b67ce55838d0554bb4443d77a8938723b005  rtor.tar.zst' | sha256sum -c -
+          tar --zstd -xf rtor.tar.zst rtor
+          rm -f "$WASM"
+          ./rtor -n -g https://github.com/darwinia-network/darwinia -t "$VERSION" \
+            -m runtime/darwinia/Cargo.toml -r darwinia -f evm-tracing -o "$OVERRIDES"
+          test -s "$WASM"
+          sha256sum "$WASM"
+
+      - name: Upload compiled override for a signed PR
+        if: steps.override.outputs.build == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: darwinia-${{ inputs.version }}-evm-tracing
+          path: ${{ steps.override.outputs.wasm }}
+          if-no-files-found: error
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
